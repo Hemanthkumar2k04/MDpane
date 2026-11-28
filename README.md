@@ -24,7 +24,7 @@ Download installers or portable packages from the [GitHub Releases](https://gith
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install ./mdpane_0.1.0_amd64.deb
+sudo apt install ./mdpane_0.1.1_amd64.deb
 ```
 
 ### Build from Source

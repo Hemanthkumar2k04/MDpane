@@ -158,6 +158,7 @@ impl MarkdownViewer {
                     resizable_panel().size_range(px(200.)..Pixels::MAX).child(
                         div().size_full().p_4().child(
                             TextView::markdown("markdown-content", content.clone())
+                                .inline_code_style(StyleRefinement::default().py(px(1.)))
                                 .scrollable(true)
                                 .on_link_click(|url, _, _, cx| {
                                     if is_safe_external_url(url.as_ref()) {

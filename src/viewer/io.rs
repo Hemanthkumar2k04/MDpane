@@ -100,7 +100,7 @@ impl MarkdownViewer {
         .detach();
     }
 
-    pub(super) fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.file_generation = self.file_generation.wrapping_add(1);
         let load_gen = self.file_generation;
         let editor = self.editor.clone();
