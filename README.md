@@ -1,3 +1,5 @@
+![MDpane](assets/MDpane.png)
+
 # MDpane
 
 A fast, GPU-accelerated Markdown editor and live preview pane built with Rust and [`gpui-kit`](https://crates.io/crates/gpui-kit).
@@ -5,6 +7,7 @@ A fast, GPU-accelerated Markdown editor and live preview pane built with Rust an
 ## Features
 
 - **Resizable Split View**: Side-by-side Markdown editor and live rendered preview (`h_resizable`), with debounced updates (150 ms) as you type.
+- **Open With & CLI Support**: Launch directly with a file from your terminal (`mdpane notes.md`) or open `.md` / `.markdown` files via your OS file manager's **Open With** menu (supports file paths and `file://` URLs across Linux, macOS, and Windows).
 - **Save & Dirty-State Tracking**: Save changes with `Ctrl+S` (Linux/Windows) or `Cmd+S` (macOS), with a `Saved` / `Not Saved` status badge and active file path in the footer.
 - **Persistent Recent Files**: Remembers up to 10 recently opened files on the home screen, pruning missing paths automatically and allowing one-click removal.
 - **Configurable Editor Typography**: Built-in **Config** modal (under the titlebar menu) with a searchable system font picker and font size controls (`10 px` – `32 px`), persisted to disk.
@@ -62,9 +65,22 @@ cargo run --release
 
 ## Usage & Shortcuts
 
+### Opening Files
+
+- **From your OS ("Open With")**: Packaged releases register `.md` and `.markdown` (`text/markdown`) file associations, so you can right-click a Markdown file and choose **Open With → MDpane** (or double-click if set as default) on Linux, macOS, and Windows. On macOS, opening files via Finder also works when MDpane is already running.
+- **From the command line**:
+  ```bash
+  mdpane path/to/file.md
+  # or from a local build:
+  cargo run --release -- path/to/file.md
+  ```
+- **From the app**: Click **Open a file** on the Home screen, pick a recent file, or use **Menu → File**.
+
+### Keyboard Shortcuts & Controls
+
 | Action | Shortcut / UI |
 | --- | --- |
-| Open a Markdown file | **Open a file** button on Home or **Menu → File** |
+| Open a Markdown file | **Open a file** on Home, **Menu → File**, CLI arg, or **Open With** |
 | Save current file | `Ctrl+S` (Linux/Windows) · `Cmd+S` (macOS) |
 | Return to Home / Recent files | Home button in the titlebar |
 | Configure editor font & size | **Menu → Config** |
@@ -108,10 +124,10 @@ MDpane/
 ├── .github/
 │   ├── pull_request_template.md
 │   └── workflows/release.yml   # Cross-platform release builds (v* tags)
-├── assets/                     # App icons (PNG & ICO)
+├── assets/                     # App icons (PNG & ICO) and README banner
 ├── bundle/linux/mdpane.desktop # Linux desktop entry
 ├── src/
-│   ├── main.rs                 # App startup, keybindings, theme & window setup
+│   ├── main.rs                 # App startup, CLI/Open With routing, keybindings & window setup
 │   ├── config.rs               # Persistent AppConfig & EditorConfig
 │   ├── recent_files.rs         # Bounded MRU recent files persistence
 │   ├── icons/                  # Bundled SVG icons

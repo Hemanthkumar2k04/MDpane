@@ -11,7 +11,23 @@ const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 static SAVE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn read_markdown_bounded(path: &Path) -> std::io::Result<String> {
-    let meta = std::fs::metadata(path)?;
+    let pre_meta = std::fs::metadata(path)?;
+    if !pre_meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Selected path is not a regular file",
+        ));
+    }
+    if pre_meta.len() > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "File exceeds the 16 MB size limit",
+        ));
+    }
+
+    let file = std::fs::File::open(path)?;
+    // Re-check metadata on the opened handle to close TOCTOU swaps between stat and open.
+    let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -25,7 +41,6 @@ fn read_markdown_bounded(path: &Path) -> std::io::Result<String> {
         ));
     }
 
-    let file = std::fs::File::open(path)?;
     let mut buf = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX_FILE_BYTES {
@@ -54,15 +69,19 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
 
     let write_result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
         if let Some(perms) = existing_perms {
             let _ = file.set_permissions(perms);
         }
-        std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()?;
         drop(file);
         std::fs::rename(&tmp, &target)?;
         Ok(())
