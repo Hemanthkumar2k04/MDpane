@@ -9,7 +9,7 @@ A fast, GPU-accelerated Markdown editor and live preview pane built with Rust an
 - **Resizable Split View**: Side-by-side Markdown editor and live rendered preview (`h_resizable`), with debounced updates (150 ms) as you type.
 - **Open With & CLI Support**: Launch directly with a file from your terminal (`mdpane notes.md`) or open `.md` / `.markdown` files via your OS file manager's **Open With** menu (supports file paths and `file://` URLs across Linux, macOS, and Windows).
 - **Save & Dirty-State Tracking**: Save changes with `Ctrl+S` (Linux/Windows) or `Cmd+S` (macOS), with a `Saved` / `Not Saved` status badge and active file path in the footer.
-- **Persistent Recent Files**: Remembers up to 10 recently opened files on the home screen, pruning missing paths automatically and allowing one-click removal.
+- **Persistent Recent Files**: Remembers up to 10 recently opened files on the numbered Home screen with cached last-modified timestamps, pruning missing paths automatically and allowing one-click removal.
 - **Configurable Editor Typography**: Built-in **Config** modal (under the titlebar menu) with a searchable system font picker and font size controls (`10 px` – `32 px`), persisted to disk.
 - **Custom Dark Theme**: Styled with a bundled `Charcoal Dark` theme (`src/themes/charcoal.json`) and transparent window support.
 - **Cross-Platform Packaging**: Ready-to-build desktop bundles for Linux (`.deb`, `.AppImage`), macOS (`.app`, `.dmg`), and Windows (`.exe` NSIS installer) via `cargo-packager` and GitHub Actions.
@@ -27,7 +27,7 @@ Download installers or portable packages from the [GitHub Releases](https://gith
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install ./mdpane_0.1.1_amd64.deb
+sudo apt install ./mdpane_0.1.5_amd64.deb
 ```
 
 ### Build from Source
@@ -128,14 +128,20 @@ MDpane/
 ├── bundle/linux/mdpane.desktop # Linux desktop entry
 ├── src/
 │   ├── main.rs                 # App startup, CLI/Open With routing, keybindings & window setup
+│   ├── paths.rs                # URI/percent decoding, UNC/device checks & open target parsing
+│   ├── storage.rs              # Config directory setup, bounded reads & atomic file writes
 │   ├── config.rs               # Persistent AppConfig & EditorConfig
-│   ├── recent_files.rs         # Bounded MRU recent files persistence
+│   ├── recent_files.rs         # Bounded MRU recent files & mtime cache
 │   ├── icons/                  # Bundled SVG icons
 │   ├── themes/charcoal.json    # Charcoal Dark GPUI theme
 │   └── viewer/
-│       ├── mod.rs              # MarkdownViewer state & debounced editor updates
+│       ├── mod.rs              # MarkdownViewer state, debounced editor updates, body & footer
 │       ├── io.rs               # Async file I/O, dialogs, config & history saving
-│       └── view.rs             # Titlebar, split view, home screen, footer & config modal
+│       ├── media.rs            # Local Markdown image resolution & external URL sanitization
+│       ├── titlebar.rs         # Titlebar, burger menu popover & Home button
+│       ├── home.rs             # Home screen & numbered recent files list
+│       ├── workspace.rs        # Resizable Editor + Markdown TextView split pane
+│       └── config_dialog.rs    # Editor font family & size modal
 ├── build.rs                    # Windows icon embedding via winresource
 └── Cargo.toml
 ```

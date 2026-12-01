@@ -1,9 +1,16 @@
+mod config_dialog;
+mod home;
 mod io;
-mod view;
+mod media;
+mod titlebar;
+mod workspace;
 
 use std::path::PathBuf;
 
+use gpui_kit::base::StyledExt;
 use gpui_kit::base::input::{EditorState, InputEvent};
+use gpui_kit::component::{ActiveTheme, ThemeStyled, label::Label};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::config::AppConfig;
@@ -85,5 +92,63 @@ impl MarkdownViewer {
             config_save_gen: 0,
             font_select_subscription: None,
         }
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let content = match &self.content {
+            Some(content) => self.render_workspace(content, cx),
+            None => self.render_home(cx),
+        };
+
+        div().flex().flex_1().w_full().min_h_0().child(content)
+    }
+
+    fn render_foot(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .min_h(px(30.))
+            .flex()
+            .flex_row()
+            .mx_5()
+            .justify_start()
+            .items_center()
+            .child(div().when_some(self.file_path.as_ref(), |el, path| {
+                el.child(Label::new(path.display().to_string()).text_sm())
+            }))
+            .child(div().when(self.content.is_some(), |el| {
+                el.h_flex().w_full().px_3().py_2().gap_4().child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_full_style(cx)
+                        .border_1()
+                        .when_else(
+                            self.dirty,
+                            |el| el.border_color(cx.theme().warning.opacity(0.35)),
+                            |el| el.border_color(cx.theme().success.opacity(0.35)),
+                        )
+                        .child(if !self.dirty {
+                            Label::new("Saved").text_color(cx.theme().success.opacity(0.7))
+                        } else {
+                            Label::new("Not Saved").text_color(cx.theme().warning.opacity(0.7))
+                        }),
+                )
+            }))
+    }
+}
+
+impl Render for MarkdownViewer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("root")
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.save_file(window, cx);
+            }))
+            .flex()
+            .flex_col()
+            .size_full()
+            .text_color(cx.theme().foreground)
+            .child(self.render_titlebar(cx))
+            .child(self.render_body(cx))
+            .child(self.render_foot(cx))
     }
 }

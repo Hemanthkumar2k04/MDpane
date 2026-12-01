@@ -1,7 +1,7 @@
 [package]
 authors = ["Hemanthkumar K <hemanthkumar2k04@gmail.com>"]
 name = "mdpane"
-version = "0.1.1"
+version = "0.1.5"
 edition = "2024"
 description = "A Fast Markdown editor and live preview pane"
 readme = "README.md"

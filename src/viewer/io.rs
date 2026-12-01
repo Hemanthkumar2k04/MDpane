@@ -1,16 +1,18 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
+use crate::recent_files::file_modified_time;
+use crate::storage::write_document_atomic;
+
 use super::MarkdownViewer;
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
-static SAVE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn read_markdown_bounded(path: &Path) -> std::io::Result<String> {
+fn read_markdown_bounded(path: &Path) -> std::io::Result<(String, Option<SystemTime>)> {
     let pre_meta = std::fs::metadata(path)?;
     if !pre_meta.is_file() {
         return Err(std::io::Error::new(
@@ -40,6 +42,7 @@ fn read_markdown_bounded(path: &Path) -> std::io::Result<String> {
             "File exceeds the 16 MB size limit",
         ));
     }
+    let modified = meta.modified().ok();
 
     let mut buf = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut buf)?;
@@ -50,47 +53,9 @@ fn read_markdown_bounded(path: &Path) -> std::io::Result<String> {
         ));
     }
 
-    String::from_utf8(buf).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
-}
-
-fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let target = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path)?,
-        _ => path.to_path_buf(),
-    };
-    let existing_perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
-
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("document.md");
-    let seq = SAVE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-    let write_result = (|| -> std::io::Result<()> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp)?;
-        std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()?;
-        if let Some(perms) = existing_perms {
-            let _ = file.set_permissions(perms);
-        }
-        drop(file);
-        std::fs::rename(&tmp, &target)?;
-        Ok(())
-    })();
-
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    write_result
+    let text = String::from_utf8(buf)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    Ok((text, modified))
 }
 
 impl MarkdownViewer {
@@ -135,12 +100,12 @@ impl MarkdownViewer {
                     return;
                 }
                 match result {
-                    Ok(text) => {
+                    Ok((text, modified)) => {
                         let text: SharedString = text.into();
                         this.file_path = Some(path.clone());
                         this.dirty = false;
                         this.edit_generation = this.edit_generation.wrapping_add(1);
-                        this.history.touch(path);
+                        this.history.touch(path, modified);
                         this.persist_history(window, cx);
                         this.content = Some(text.clone());
                         editor.update(cx, |state, cx| state.set_value(text, window, cx));
@@ -174,21 +139,60 @@ impl MarkdownViewer {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { write_file_atomic(&path, text.as_bytes()) })
+                .spawn(async move {
+                    write_document_atomic(&path, text.as_bytes())?;
+                    Ok::<_, std::io::Error>((path.clone(), file_modified_time(&path)))
+                })
                 .await;
 
             _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok((saved_path, modified)) => {
                         if this.file_generation == save_file_gen
                             && this.edit_generation == save_edit_gen
                         {
                             this.dirty = false;
                         }
+                        this.history.update_modified(&saved_path, modified);
                     }
                     Err(err) => {
                         this.show_error(format!("Failed to save: {err}"), window, cx);
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn refresh_recent_metadata(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self
+            .history
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+
+        cx.spawn_in(window, async move |this, cx| {
+            let updates: Vec<(PathBuf, Option<SystemTime>)> = cx
+                .background_executor()
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            let modified = file_modified_time(&path);
+                            (path, modified)
+                        })
+                        .collect()
+                })
+                .await;
+
+            _ = this.update_in(cx, |this, _, cx| {
+                for (path, modified) in updates {
+                    this.history.update_modified(&path, modified);
                 }
                 cx.notify();
             });
@@ -256,7 +260,7 @@ impl MarkdownViewer {
 
     pub(super) fn remove_recent(
         &mut self,
-        path: &std::path::Path,
+        path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

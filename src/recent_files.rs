@@ -1,20 +1,25 @@
 use std::collections::VecDeque;
-use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
-use crate::is_unc_or_device_path;
+use crate::paths::is_unc_or_device_path;
+use crate::storage::{read_bounded_utf8, write_private_atomic};
 
 const MAX_RECENT: usize = 10;
 const MAX_RECENT_BYTES: u64 = 256 * 1024;
 
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static SAVE_STATE: Mutex<u64> = Mutex::new(0);
+
+#[derive(Clone, Debug)]
+pub(crate) struct RecentEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) modified: Option<SystemTime>,
+}
 
 #[derive(Default, Clone)]
 pub(crate) struct RecentFiles {
-    pub(crate) entries: VecDeque<PathBuf>,
+    pub(crate) entries: VecDeque<RecentEntry>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -25,26 +30,19 @@ struct RecentFilesFile {
     files: Vec<PathBuf>,
 }
 
-fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
-    let pre_meta = std::fs::metadata(path).ok()?;
-    if !pre_meta.is_file() || pre_meta.len() > max_bytes {
+pub(crate) fn file_modified_time(path: &Path) -> Option<SystemTime> {
+    if is_unc_or_device_path(path) {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
         return None;
     }
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None;
-    }
-    String::from_utf8(buf).ok()
+    meta.modified().ok()
 }
 
 impl RecentFiles {
-    pub(crate) fn touch(&mut self, path: PathBuf) {
+    pub(crate) fn touch(&mut self, path: PathBuf, modified: Option<SystemTime>) {
         if is_unc_or_device_path(&path) {
             return;
         }
@@ -52,21 +50,30 @@ impl RecentFiles {
         if is_unc_or_device_path(&path) {
             return;
         }
-        if let Some(pos) = self.entries.iter().position(|p| p == &path) {
+        let modified = modified.or_else(|| file_modified_time(&path));
+        if let Some(pos) = self.entries.iter().position(|e| e.path == path) {
             self.entries.remove(pos);
         }
-        self.entries.push_front(path);
+        self.entries.push_front(RecentEntry { path, modified });
         self.entries.truncate(MAX_RECENT);
     }
 
-    fn remove_missing(&mut self) {
-        self.entries.retain(|p| {
-            !is_unc_or_device_path(p) && std::fs::metadata(p).is_ok_and(|meta| meta.is_file())
-        });
+    pub(crate) fn update_modified(&mut self, path: &Path, modified: Option<SystemTime>) {
+        if is_unc_or_device_path(path) {
+            return;
+        }
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.path == canonical || e.path == path)
+        {
+            entry.modified = modified;
+        }
     }
 
     pub(crate) fn remove(&mut self, path: &Path) {
-        self.entries.retain(|p| p != path);
+        self.entries.retain(|e| e.path != path);
     }
 
     pub(crate) fn load(path: &Path) -> Self {
@@ -80,20 +87,25 @@ impl RecentFiles {
             return Self::default();
         }
         let mut deduped = VecDeque::with_capacity(MAX_RECENT);
-        for entry in file.files {
-            if is_unc_or_device_path(&entry) || deduped.contains(&entry) {
+        for entry_path in file.files {
+            if is_unc_or_device_path(&entry_path)
+                || deduped.iter().any(|e: &RecentEntry| e.path == entry_path)
+            {
                 continue;
             }
-            if std::fs::metadata(&entry).is_ok_and(|meta| meta.is_file()) {
-                deduped.push_back(entry);
+            if let Ok(meta) = std::fs::metadata(&entry_path)
+                && meta.is_file()
+            {
+                deduped.push_back(RecentEntry {
+                    path: entry_path,
+                    modified: meta.modified().ok(),
+                });
                 if deduped.len() >= MAX_RECENT {
                     break;
                 }
             }
         }
-        let mut recent = Self { entries: deduped };
-        recent.remove_missing();
-        recent
+        Self { entries: deduped }
     }
 
     pub(crate) fn save_seq(&self, path: &Path, seq: u64) -> std::io::Result<()> {
@@ -104,39 +116,47 @@ impl RecentFiles {
 
         let file = RecentFilesFile {
             version: 1,
-            files: self.entries.iter().cloned().collect(),
+            files: self.entries.iter().map(|e| e.path.clone()).collect(),
         };
         let json = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("recent_files.json");
-        let tmp_seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{file_name}.{}.{tmp_seq}.tmp", std::process::id()));
-
-        let write_result = (|| -> std::io::Result<()> {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut f = opts.open(&tmp)?;
-            f.write_all(json.as_bytes())?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
+        write_private_atomic(path, json.as_bytes(), "recent_files.json")?;
 
         *last_seq = seq;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RecentFiles;
+
+    #[::core::prelude::rust_2024::test]
+    fn caches_os_mtime_in_memory_without_changing_json_schema() {
+        let temp_root =
+            std::env::temp_dir().join(format!("mdpane-recent-test-{}", std::process::id()));
+        std::fs::create_dir_all(&temp_root).unwrap();
+
+        let doc = temp_root.join("notes.md");
+        std::fs::write(&doc, b"# hello").unwrap();
+        let recent_json = temp_root.join("recent_files.json");
+
+        let mut recent = RecentFiles::default();
+        recent.touch(doc.clone(), None);
+        assert_eq!(recent.entries.len(), 1);
+        assert!(recent.entries[0].modified.is_some());
+
+        recent.save_seq(&recent_json, 1).unwrap();
+        let saved_text = std::fs::read_to_string(&recent_json).unwrap();
+        assert!(!saved_text.contains("modified"));
+
+        let reloaded = RecentFiles::load(&recent_json);
+        assert_eq!(reloaded.entries.len(), 1);
+        assert_eq!(
+            reloaded.entries[0].path,
+            std::fs::canonicalize(&doc).unwrap()
+        );
+        assert!(reloaded.entries[0].modified.is_some());
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
